@@ -38,6 +38,10 @@ const MAX_CHAT_LEN = 200;
 // 同一個 IP 一小時最多送幾則。擋的是腳本洗頻，正常聊天碰不到。
 const CHAT_SEND_PER_HOUR = 600;
 
+/* 訊息送出後多久之內可以收回。沒有時限的話，等於可以在任何時候把一段
+   早就被看過的對話改寫成別的樣子。24 小時跟 LINE 一樣，使用者最熟。 */
+const CHAT_RECALL_WINDOW = 24 * 60 * 60 * 1000;
+
 function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
@@ -726,6 +730,25 @@ export default {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ since: body.since }),
         }).then((r) => r.json().catch(() => ({ ok: false })));
+        return json(r);
+      }
+
+      /* 收回自己送出的訊息。是不是本人由聊天室那邊比對 from 決定 ——
+         這裡的 me.id 已經被 token 驗過，傳進去就是可信的。 */
+      if (path === "/api/chat/recall") {
+        const r = await chatRoom(env, me.id, friendId).fetch("https://do/chat/recall", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ from: me.id, seq: body.seq }),
+        }).then((r) => r.json().catch(() => ({ ok: false })));
+        if (!r.ok) return json(r, r.error === "too late" || r.error === "not yours" ? 403 : 404);
+        /* 刻意不去扣對方的未讀。未讀是一個計數，不是逐則的已讀狀態 ——
+           聊天室不知道對方讀過哪幾則，所以對方早就讀過那一則的時候，
+           這一扣扣掉的會是另一則還沒讀的：
+             A 送 msg1 → B 讀了（歸零）→ A 送 msg2（未讀 1）
+             → A 收回 msg1 → 變成 0，但 msg2 其實還沒讀。
+           紅點少算比多算危險：多算只是點進去看到一塊「訊息已收回」，
+           少算會讓真正的新訊息完全不出現。 */
         return json(r);
       }
 
@@ -1483,7 +1506,29 @@ export class PlayerDO {
         ok: true,
         msgs: since > 0 ? msgs.filter((m) => m.seq > since) : msgs,
         seq: msgs.length ? msgs[msgs.length - 1].seq : 0,
+        /* 收回改動的是一則舊訊息，而前端是靠「序號比上次大」抓增量的，
+           永遠抓不到。rev 一變前端就知道要整份重抓。 */
+        rev: (await this.state.storage.get("rev")) || 0,
       });
+    }
+
+    if (path === "/chat/recall") {
+      const msgs = (await this.state.storage.get("msgs")) || [];
+      const seq = Math.floor(Number(body.seq)) || 0;
+      const i = msgs.findIndex((m) => m.seq === seq);
+      if (i < 0) return json({ ok: false, error: "not found" });
+      const m = msgs[i];
+      if (m.from !== body.from) return json({ ok: false, error: "not yours" });
+      if (m.recalled) return json({ ok: true, already: true });
+      if (Date.now() - m.at > CHAT_RECALL_WINDOW) return json({ ok: false, error: "too late" });
+
+      /* 內容要真的拿掉，不是只加個旗標 —— 留著的話那句話還躺在伺服器上，
+         而且下一次誰讀這間聊天室都還拿得到。邀請的房號同理。 */
+      msgs[i] = { seq: m.seq, from: m.from, at: m.at, recalled: true, text: "" };
+      await this.state.storage.put("msgs", msgs);
+      const rev = ((await this.state.storage.get("rev")) || 0) + 1;
+      await this.state.storage.put("rev", rev);
+      return json({ ok: true, seq, rev });
     }
 
     if (path === "/chat/send") {

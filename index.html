@@ -708,6 +708,14 @@
     border-color:var(--accent2);
   }
   .chat-time{ display:block; margin-top:4px; font-size:11px; color:var(--muted); }
+  /* 已收回的留一塊灰字，不是整則消失 —— 對方可能已經看過了，
+     讓它無聲無息不見比較像壞掉，而不像一個功能。 */
+  .chat-bubble.recalled{
+    background:transparent; border-style:dashed; color:var(--muted); font-style:italic;
+  }
+  /* 自己的訊息長按可以收回，所以長按時不要跳出系統的選字選單 */
+  .chat-row.me .chat-bubble{ -webkit-touch-callout:none; user-select:none; }
+  .chat-hint{ text-align:center; color:var(--muted); font-size:11.5px; margin:0; padding:2px 0 0; flex:0 0 auto; }
 
   /* 邀請卡片。長得跟一般訊息不一樣是刻意的 —— 它是個要你動作的東西，
      混在對話裡看起來像一句話的話就會被滑過去。 */
@@ -1372,6 +1380,7 @@
         <button id="chat-back-btn">返回</button>
       </div>
       <div class="chat-msgs" id="chat-msgs"></div>
+      <p class="chat-hint">長按自己的訊息可以收回</p>
       <p id="chat-error" style="color:var(--red); font-size:12.5px; min-height:16px; margin:4px 0 0; text-align:center;"></p>
       <div class="chat-send">
         <input id="chat-input" class="text-input" maxlength="200" placeholder="說點什麼…" autocomplete="off">
@@ -2368,19 +2377,6 @@ function onLeaveScreen(id){
     執行.disabled = true;
     要移除的 = null;
     底部.hidden = false;
-  }
-
-  /* 長按。手機沒有右鍵，而這個動作不該做成常駐按鈕（太容易誤觸），
-     所以用長按；桌機則接右鍵，兩邊都有辦法叫出來。 */
-  function 綁長按(el, cb){
-    let 計時 = null;
-    const 開始 = ()=>{ el.dataset.longPressed = ''; 計時 = setTimeout(()=>{ 計時 = null; el.dataset.longPressed = '1'; cb(); }, 550); };
-    const 取消 = ()=>{ if(計時){ clearTimeout(計時); 計時 = null; } };
-    el.addEventListener('touchstart', 開始, { passive:true });
-    ['touchend','touchmove','touchcancel'].forEach(e=>el.addEventListener(e, 取消));
-    el.addEventListener('mousedown', 開始);
-    ['mouseup','mouseleave'].forEach(e=>el.addEventListener(e, 取消));
-    el.addEventListener('contextmenu', e=>{ e.preventDefault(); 取消(); el.dataset.longPressed = '1'; cb(); });
   }
 
   window.renderAccounts = function(){
@@ -4027,6 +4023,20 @@ async function profileApi(path, body){
   return res.json();
 }
 
+/* 長按。手機沒有右鍵，而這類動作不該做成常駐按鈕（太容易誤觸），
+   所以用長按；桌機則接右鍵，兩邊都有辦法叫出來。
+   帳號清單（移除帳號）和聊天室（收回訊息）都用這一套。 */
+function 綁長按(el, cb){
+  let 計時 = null;
+  const 開始 = ()=>{ el.dataset.longPressed = ''; 計時 = setTimeout(()=>{ 計時 = null; el.dataset.longPressed = '1'; cb(); }, 550); };
+  const 取消 = ()=>{ if(計時){ clearTimeout(計時); 計時 = null; } };
+  el.addEventListener('touchstart', 開始, { passive:true });
+  ['touchend','touchmove','touchcancel'].forEach(e=>el.addEventListener(e, 取消));
+  el.addEventListener('mousedown', 開始);
+  ['mouseup','mouseleave'].forEach(e=>el.addEventListener(e, 取消));
+  el.addEventListener('contextmenu', e=>{ e.preventDefault(); 取消(); el.dataset.longPressed = '1'; cb(); });
+}
+
 /* ---------- 畫面呈現 ---------- */
 
 function paintAvatar(el, avatar){
@@ -4566,7 +4576,9 @@ async function 開啟好友檔案(id){
    開著的時候固定輪詢，帶上「看過的最後一個序號」，所以每次只拿新的，
    不是每兩秒把整份紀錄搬回來一次。離開畫面一定要把輪詢停掉 ——
    不停的話會一直在背景打伺服器，而且使用者完全看不出來。 */
-const 聊天 = { 對方: null, 最後序號: 0, 輪詢: null, 送出中: false };
+// 版本：伺服器那邊每收回一則就 +1。輪詢是靠序號抓增量的，而收回改動的是
+// 一則舊訊息 —— 增量永遠抓不到，只能靠版本變了就整份重抓。
+const 聊天 = { 對方: null, 最後序號: 0, 版本: null, 輪詢: null, 送出中: false };
 const 聊天輪詢間隔 = 2500;
 
 function 時間標(ts){
@@ -4586,7 +4598,11 @@ function 畫訊息(msgs, 接在後面){
     const 我送的 = m.from === profile.id;
     const row = document.createElement('div');
     row.className = 'chat-row' + (我送的 ? ' me' : '');
-    row.appendChild(m.kind === 'invite' ? 邀請卡片(m, 我送的) : 一般氣泡(m));
+    const 內容 = m.recalled ? 已收回氣泡(m)
+      : (m.kind === 'invite' ? 邀請卡片(m, 我送的) : 一般氣泡(m));
+    // 自己送的、還沒收回的才掛長按。別人的訊息輪不到我收回。
+    if(我送的 && !m.recalled) 綁長按(內容, ()=> 問要不要收回(m));
+    row.appendChild(內容);
     box.appendChild(row);
   });
   if(!box.children.length){
@@ -4597,6 +4613,17 @@ function 畫訊息(msgs, 接在後面){
   }
   // 永遠捲到最底下。新訊息進來時使用者想看的是最新那則。
   box.scrollTop = box.scrollHeight;
+}
+
+function 已收回氣泡(m){
+  const b = document.createElement('div');
+  b.className = 'chat-bubble recalled';
+  b.textContent = m.from === profile.id ? '你收回了一則訊息' : '對方收回了一則訊息';
+  const t = document.createElement('span');
+  t.className = 'chat-time';
+  t.textContent = 時間標(m.at);
+  b.appendChild(t);
+  return b;
 }
 
 function 一般氣泡(m){
@@ -4648,11 +4675,56 @@ function 邀請卡片(m, 我送的){
   return box;
 }
 
+/* 跟伺服器的 CHAT_RECALL_WINDOW 一樣是 24 小時。這裡再擋一次不是為了安全
+   （伺服器才是說了算的那一方），是為了讓使用者在按下去之前就知道來不及了。 */
+const 可收回期限 = 24 * 60 * 60 * 1000;
+
+async function 問要不要收回(m){
+  if(Date.now() - m.at > 可收回期限){
+    document.getElementById('chat-error').textContent = '超過 24 小時的訊息收不回來了';
+    return;
+  }
+  const 是邀請 = m.kind === 'invite';
+  if(!confirm('要收回這則' + (是邀請 ? '邀請' : '訊息') + '嗎？\n對方那邊會變成「對方收回了一則訊息」。')) return;
+
+  const err = document.getElementById('chat-error');
+  err.textContent = '';
+  try{
+    const d = await friendsApi('/api/chat/recall', { friendId: 聊天.對方, seq: m.seq });
+    if(!d || !d.ok){
+      err.textContent = d && d.error === 'too late' ? '超過 24 小時的訊息收不回來了' : '收不回來，等一下再試';
+      return;
+    }
+  }catch(e){
+    err.textContent = '連不上伺服器';
+    return;
+  }
+  await 整份重抓();
+}
+
+// 收回之後畫面上那一則要換成「已收回」，而增量抓不到舊訊息的改動，
+// 所以整份重抓一次再重畫。
+async function 整份重抓(){
+  if(!聊天.對方) return;
+  const d = await friendsApi('/api/chat/list', { friendId: 聊天.對方, since: 0 });
+  if(!d || !d.ok) return;
+  畫訊息(d.msgs || [], false);
+  聊天.最後序號 = d.seq || 0;
+  聊天.版本 = d.rev || 0;
+}
+
 async function 抓新訊息(){
   if(!聊天.對方) return;
   try{
     const d = await friendsApi('/api/chat/list', { friendId: 聊天.對方, since: 聊天.最後序號 });
     if(!d || !d.ok) return;
+    /* 有人收回訊息了。改動的是一則舊訊息，增量抓不到，只能整份重抓。
+       版本是 null 表示這是進來後的第一次，那一次本來就是整份抓的。 */
+    if(聊天.版本 !== null && (d.rev || 0) !== 聊天.版本){
+      await 整份重抓();
+      return;
+    }
+    聊天.版本 = d.rev || 0;
     const 新的 = d.msgs || [];
     if(新的.length){
       畫訊息(新的, 聊天.最後序號 > 0);
@@ -4675,6 +4747,7 @@ async function 開啟聊天(id){
   if(!他) return;
   聊天.對方 = id;
   聊天.最後序號 = 0;
+  聊天.版本 = null;              // 第一次抓的時候才知道現在是第幾版
   paintAvatar(document.getElementById('chat-avatar'), 他.avatar);
   document.getElementById('chat-nick').textContent = 他.nick;
   document.getElementById('chat-error').textContent = '';
@@ -5678,7 +5751,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-11-01-1014';
+const APP_VERSION = '2026-11-14-1307';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
