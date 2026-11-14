@@ -673,6 +673,9 @@
   body[data-screen="screen-chat"] h1{ display:none; }
   #screen-chat.active{ display:flex; flex-direction:column; min-height:0; flex:1; }
   #screen-chat .era-panel{ display:flex; flex-direction:column; min-height:0; flex:1; }
+  /* 直的捲動交給瀏覽器（順很多），橫的手勢才交給我們。
+     少了這行，橫拖會被當成捲動，要嘛沒反應、要嘛整頁跟著晃。 */
+  #screen-chat{ touch-action:pan-y; }
 
   .chat-head{
     display:flex; align-items:center; gap:11px;
@@ -688,14 +691,28 @@
     border:1px solid var(--muted); background:transparent; color:var(--muted);
   }
 
-  /* min-height:0 少了的話，flex 子元素不會縮，訊息一多就把輸入框擠出畫面 */
+  /* min-height:0 少了的話，flex 子元素不會縮，訊息一多就把輸入框擠出畫面。
+     overflow-x 要明確寫 hidden：時間是掛在每一列右邊「外面」的，
+     沒擋住的話會多出一條橫向捲軸，而且時間平常就看得到。 */
   .chat-msgs{
-    flex:1; min-height:0; overflow-y:auto;
-    display:flex; flex-direction:column; gap:8px;
+    flex:1; min-height:0; overflow-y:auto; overflow-x:hidden;
     padding:2px 2px 6px;
   }
+  /* 整串訊息放在這一層，往左拖的時候位移的是它，捲動的還是外面那層 */
+  .chat-track{ display:flex; flex-direction:column; gap:8px; }
+  .chat-track.snap{ transition:transform .2s ease; }
+
+  /* 靠左的泡泡（對方傳的）本來就貼著左緣，整串往左移就會被切掉。
+     讓它們往右補回同樣的距離 —— 看起來原地不動，但它們那一列還是移了，
+     掛在列右邊外面的時間照樣滑得進來。
+     自己的泡泡不用補：它們貼的是右緣，往左移只是進到畫面中間。 */
+  .chat-row:not(.me) .chat-bubble,
+  .chat-row:not(.me) .chat-invite{ transform:translateX(var(--peek, 0px)); }
+  .chat-track.snap .chat-row:not(.me) .chat-bubble,
+  .chat-track.snap .chat-row:not(.me) .chat-invite{ transition:transform .2s ease; }
   .chat-empty{ color:var(--muted); font-size:13px; text-align:center; margin:auto 0; }
-  .chat-row{ display:flex; }
+  /* position:relative 是給時間當定位基準用的 */
+  .chat-row{ display:flex; position:relative; }
   .chat-row.me{ justify-content:flex-end; }
   .chat-bubble{
     max-width:78%; padding:9px 13px; border-radius:16px;
@@ -707,7 +724,14 @@
     background:linear-gradient(135deg, rgba(167,139,250,.32), rgba(98,184,255,.26));
     border-color:var(--accent2);
   }
-  .chat-time{ display:block; margin-top:4px; font-size:11px; color:var(--muted); }
+  /* 時間掛在每一列右邊「外面」—— 平常被 overflow-x:hidden 擋住，
+     整串往左拖的時候才滑進來。不佔泡泡裡的空間。 */
+  .chat-time{
+    position:absolute; left:100%; margin-left:10px;
+    top:50%; transform:translateY(-50%);
+    width:42px; font-size:11px; color:var(--muted);
+    white-space:nowrap; pointer-events:none;
+  }
   /* 已收回的留一塊灰字，不是整則消失 —— 對方可能已經看過了，
      讓它無聲無息不見比較像壞掉，而不像一個功能。 */
   .chat-bubble.recalled{
@@ -1379,8 +1403,8 @@
         <button class="play" id="chat-play-btn">一起玩</button>
         <button id="chat-back-btn">返回</button>
       </div>
-      <div class="chat-msgs" id="chat-msgs"></div>
-      <p class="chat-hint">長按自己的訊息可以收回</p>
+      <div class="chat-msgs" id="chat-msgs"><div class="chat-track" id="chat-track"></div></div>
+      <p class="chat-hint">長按自己的訊息可以收回 · 往左滑看時間</p>
       <p id="chat-error" style="color:var(--red); font-size:12.5px; min-height:16px; margin:4px 0 0; text-align:center;"></p>
       <div class="chat-send">
         <input id="chat-input" class="text-input" maxlength="200" placeholder="說點什麼…" autocomplete="off">
@@ -4590,9 +4614,10 @@ function 時間標(ts){
 }
 
 function 畫訊息(msgs, 接在後面){
-  const box = document.getElementById('chat-msgs');
-  if(!接在後面) box.innerHTML = '';
-  const 空的 = box.querySelector('.chat-empty');
+  const box = document.getElementById('chat-msgs');   // 負責捲動的那一層
+  const 軌 = document.getElementById('chat-track');   // 往左拖時位移的那一層
+  if(!接在後面) 軌.innerHTML = '';
+  const 空的 = 軌.querySelector('.chat-empty');
   if(空的 && msgs.length) 空的.remove();
   msgs.forEach(m=>{
     const 我送的 = m.from === profile.id;
@@ -4603,13 +4628,18 @@ function 畫訊息(msgs, 接在後面){
     // 自己送的、還沒收回的才掛長按。別人的訊息輪不到我收回。
     if(我送的 && !m.recalled) 綁長按(內容, ()=> 問要不要收回(m));
     row.appendChild(內容);
-    box.appendChild(row);
+    // 時間掛在列上而不是泡泡裡 —— 它要停在可視範圍外的右邊，等人往左拖
+    const t = document.createElement('span');
+    t.className = 'chat-time';
+    t.textContent = 時間標(m.at);
+    row.appendChild(t);
+    軌.appendChild(row);
   });
-  if(!box.children.length){
+  if(!軌.children.length){
     const e = document.createElement('div');
     e.className = 'chat-empty';
     e.textContent = '還沒有訊息。打個招呼吧。';
-    box.appendChild(e);
+    軌.appendChild(e);
   }
   // 永遠捲到最底下。新訊息進來時使用者想看的是最新那則。
   box.scrollTop = box.scrollHeight;
@@ -4619,10 +4649,6 @@ function 已收回氣泡(m){
   const b = document.createElement('div');
   b.className = 'chat-bubble recalled';
   b.textContent = m.from === profile.id ? '你收回了一則訊息' : '對方收回了一則訊息';
-  const t = document.createElement('span');
-  t.className = 'chat-time';
-  t.textContent = 時間標(m.at);
-  b.appendChild(t);
   return b;
 }
 
@@ -4631,10 +4657,6 @@ function 一般氣泡(m){
   b.className = 'chat-bubble';
   // textContent 而不是 innerHTML —— 訊息是別人打的，一律當成文字處理
   b.textContent = m.text;
-  const t = document.createElement('span');
-  t.className = 'chat-time';
-  t.textContent = 時間標(m.at);
-  b.appendChild(t);
   return b;
 }
 
@@ -4652,9 +4674,10 @@ function 邀請卡片(m, 我送的){
   const 標 = document.createElement('b');
   標.textContent = 我送的 ? '你邀他一起玩' : '邀你一起玩連線對戰';
   const 細 = document.createElement('span');
+  // 時間統一放在最右邊（往左滑才看得到），這裡只留房號。
   // 過期時按鍵本身就寫著「已過期」，副標不用再講一次 ——
   // 但自己送的那張沒有按鍵，那就得靠副標說。
-  細.textContent = '房號 ' + m.room + ' · ' + 時間標(m.at) + ((過期 && 我送的) ? ' · 已過期' : '');
+  細.textContent = '房號 ' + m.room + ((過期 && 我送的) ? ' · 已過期' : '');
   文.appendChild(標); 文.appendChild(細);
   box.appendChild(文);
 
@@ -4821,6 +4844,58 @@ async function 邀他一起玩(){
 }
 
 document.getElementById('chat-play-btn').addEventListener('click', 邀他一起玩);
+/* 整個聊天畫面按住往左拖，時間就從右邊滑進來；放開彈回去。
+
+   直的捲動完全交給瀏覽器（CSS 的 touch-action:pan-y），這裡只處理橫的。
+   要先確定「這一下真的是往左拖」才開始位移 —— 不然手指斜著滑一下，
+   畫面就會抖一下，看起來像壞掉。 */
+(function 滑出時間(){
+  const 軌 = document.getElementById('chat-track');
+  const 畫面 = document.getElementById('screen-chat');
+  const 最多滑 = 52;          // 跟 .chat-time 的 left:100% + margin-left:10px + width:42px 對齊
+  const 判定門檻 = 8;         // 移動超過這麼多才決定這是橫拖還是直捲
+
+  let 起X = 0, 起Y = 0, 拖著 = false, 確定橫拖 = false;
+
+  const 位移 = (x)=>{
+    軌.style.transform = x ? 'translateX(' + (-x) + 'px)' : '';
+    // 靠左的泡泡靠這個變數往右補回來，才不會被容器左緣切掉
+    軌.style.setProperty('--peek', x + 'px');
+  };
+
+  畫面.addEventListener('pointerdown', e=>{
+    // 從輸入框或按鍵上開始的就不要攔，不然打字跟按鍵會變得很怪
+    if(e.target.closest('input, button')) return;
+    拖著 = true; 確定橫拖 = false;
+    起X = e.clientX; 起Y = e.clientY;
+    軌.classList.remove('snap');
+  });
+
+  畫面.addEventListener('pointermove', e=>{
+    if(!拖著) return;
+    const dx = e.clientX - 起X, dy = e.clientY - 起Y;
+    if(!確定橫拖){
+      if(Math.abs(dx) < 判定門檻 && Math.abs(dy) < 判定門檻) return;
+      // 直的成分比較大就讓給捲動，這一輪不再判斷
+      if(Math.abs(dy) >= Math.abs(dx)){ 拖著 = false; return; }
+      確定橫拖 = true;
+      // 抓住指標，手指滑出這塊區域也還跟得到。抓不到不該讓拖曳整個壞掉 ——
+      // 沒抓住頂多是滑出去之後接不到事件，pointerleave 會把它彈回原位。
+      try{ 畫面.setPointerCapture(e.pointerId); }catch(err){}
+    }
+    // 只往左滑得動，而且滑到底就停住
+    位移(Math.max(0, Math.min(-dx, 最多滑)));
+  });
+
+  const 放開 = ()=>{
+    if(!拖著) return;
+    拖著 = false; 確定橫拖 = false;
+    軌.classList.add('snap');
+    位移(0);
+  };
+  ['pointerup','pointercancel','pointerleave'].forEach(n=> 畫面.addEventListener(n, 放開));
+})();
+
 document.getElementById('chat-send-btn').addEventListener('click', 送出訊息);
 document.getElementById('chat-input').addEventListener('keydown', e=>{
   if(e.key === 'Enter'){ e.preventDefault(); 送出訊息(); }
@@ -5751,7 +5826,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-11-14-1307';
+const APP_VERSION = '2026-11-14-1328';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
