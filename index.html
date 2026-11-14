@@ -4790,7 +4790,7 @@ async function 開啟聊天(id){
   聊天.輪詢 = setInterval(抓新訊息, 聊天輪詢間隔);
 }
 
-async function 送出訊息(){
+async function 送出訊息(收鍵盤){
   const input = document.getElementById('chat-input');
   const err = document.getElementById('chat-error');
   const btn = document.getElementById('chat-send-btn');
@@ -4818,7 +4818,11 @@ async function 送出訊息(){
   }
   聊天.送出中 = false;
   btn.disabled = false;
-  input.focus();
+  /* 點「送出」鍵送的話，把輸入框的焦點明確收掉，手機上的鍵盤才會跟著收起來。
+     原本這裡是 input.focus()，等於送完一則鍵盤又自己彈出來擋住剛送出的訊息。
+     不能只靠「點按鍵會讓輸入框失焦」的預設行為 —— 各家瀏覽器不一致。
+     按 Enter 送的那條路徑不碰焦點：那表示人正在連續打字，鍵盤該留著。 */
+  if(收鍵盤) input.blur();
 }
 
 /* 開一間房，然後把房號當成一則訊息送給對方。
@@ -4896,9 +4900,10 @@ document.getElementById('chat-play-btn').addEventListener('click', 邀他一起�
   ['pointerup','pointercancel','pointerleave'].forEach(n=> 畫面.addEventListener(n, 放開));
 })();
 
-document.getElementById('chat-send-btn').addEventListener('click', 送出訊息);
+document.getElementById('chat-send-btn').addEventListener('click', ()=> 送出訊息(true));
 document.getElementById('chat-input').addEventListener('keydown', e=>{
-  if(e.key === 'Enter'){ e.preventDefault(); 送出訊息(); }
+  // 不傳 true：連續打字的時候鍵盤留著才順
+  if(e.key === 'Enter'){ e.preventDefault(); 送出訊息(false); }
 });
 document.getElementById('chat-back-btn').addEventListener('click', ()=> 返回('screen-friends'));
 document.getElementById('fp-chat-btn').addEventListener('click', ()=>{
@@ -5826,7 +5831,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-11-14-1328';
+const APP_VERSION = '2026-11-14-1359';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
