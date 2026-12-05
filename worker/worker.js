@@ -42,6 +42,10 @@ const CHAT_SEND_PER_HOUR = 600;
    早就被看過的對話改寫成別的樣子。24 小時跟 LINE 一樣，使用者最熟。 */
 const CHAT_RECALL_WINDOW = 24 * 60 * 60 * 1000;
 
+/* 待回應的邀請放多久。房間本來就不會一直開著 —— 過期的邀請留著只會讓人
+   按下「同意」之後得到一句「找不到這個房號」。跟聊天室那張卡片同一個期限。 */
+const INVITE_WINDOW = 15 * 60 * 1000;
+
 function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
@@ -742,6 +746,10 @@ export default {
           body: JSON.stringify({ from: me.id, seq: body.seq }),
         }).then((r) => r.json().catch(() => ({ ok: false })));
         if (!r.ok) return json(r, r.error === "too late" || r.error === "not yours" ? 403 : 404);
+        /* 收回的如果就是那張邀請，對方畫面上那個「同意／拒絕」也要跟著消失 ——
+           不然按下去會進到一間已經被收回的房。 */
+        const themStub2 = env.PLAYERS.get(env.PLAYERS.idFromName("player:" + friendId));
+        await 打(themStub2, "/internal/invite-clear", { fromId: me.id, seq: body.seq });
         /* 刻意不去扣對方的未讀。未讀是一個計數，不是逐則的已讀狀態 ——
            聊天室不知道對方讀過哪幾則，所以對方早就讀過那一則的時候，
            這一扣扣掉的會是另一則還沒讀的：
@@ -790,6 +798,13 @@ export default {
            記在聊天室的話，好友清單上那一排紅點要一間一間翻過去才算得出來。 */
         const themStub = env.PLAYERS.get(env.PLAYERS.idFromName("player:" + friendId));
         await 打(themStub, "/internal/chat-unread", { fromId: me.id });
+        /* 邀請另外在對方的檔案上放一份。只放在聊天室的話，要對方剛好打開
+           那個聊天室才看得到；放在檔案上，輪詢就能讓它在任何一頁跳出來。 */
+        if (kind === "invite") {
+          await 打(themStub, "/internal/invite-set", {
+            invite: { fromId: me.id, nick: me.nick, avatar: me.avatar, room, seq: r.msg.seq, at: Date.now() },
+          });
+        }
         return json(r);
       }
 
@@ -811,6 +826,28 @@ export default {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(b || {}),
       }).then((r) => r.json().catch(() => ({ ok: false })));
+
+      /* 給輪詢用的小回應：只回「有沒有東西要我處理」。
+         前端每幾秒打一次，所以刻意不帶好友清單那一大包。 */
+      if (path === "/api/friends/ping") {
+        return json(await 打(myStub, "/internal/ping", {}));
+      }
+
+      /* 同意或拒絕一個邀請。兩種都會把待回應那一格清掉；
+         順便把聊天室裡那張卡片標起來，邀請的人回頭看才知道結果 —— 那是
+         兩邊都看得到、而且本來就會同步（靠 rev）的地方。 */
+      if (path === "/api/friends/invite-respond") {
+        const 這份 = await 打(myStub, "/internal/invite-take", {});
+        const inv = 這份.invite;
+        if (!inv) return json({ ok: true, gone: true });
+        const accept = body.accept === true;
+        await chatRoom(env, me.id, inv.fromId).fetch("https://do/chat/answer-invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ seq: inv.seq, answer: accept ? "accept" : "decline" }),
+        }).catch(() => {});
+        return json({ ok: true, accepted: accept, room: inv.room });
+      }
 
       // 三份清單一起回。前端靠它判斷每個人該顯示「加好友」還是「已送出」，
       // 所以不需要另外有一支「我跟這個人是什麼關係」的端點。
@@ -1551,6 +1588,19 @@ export class PlayerDO {
       return json({ ok: true, msg });
     }
 
+    /* 標上同意／拒絕。rev 跟著加一，邀請的人那邊就會重抓並看到結果。
+       找不到那一則（例如已經被收回）就當作沒事，不要讓回應整個失敗。 */
+    if (path === "/chat/answer-invite") {
+      const msgs = (await this.state.storage.get("msgs")) || [];
+      const i = msgs.findIndex((m) => m.seq === (Math.floor(Number(body.seq)) || 0));
+      if (i < 0 || msgs[i].recalled) return json({ ok: true, gone: true });
+      msgs[i] = { ...msgs[i], answer: body.answer === "accept" ? "accept" : "decline" };
+      await this.state.storage.put("msgs", msgs);
+      const rev = ((await this.state.storage.get("rev")) || 0) + 1;
+      await this.state.storage.put("rev", rev);
+      return json({ ok: true, rev });
+    }
+
     if (path === "/chat/clear") {
       await this.state.storage.deleteAll();
       return json({ ok: true });
@@ -1643,6 +1693,52 @@ export class PlayerDO {
       });
     }
 
+    /* 待回應的「一起玩」邀請。只留一格 —— 新的直接蓋掉舊的。
+       留一串的話，同時被三個人邀就要排隊顯示，而且舊的那幾間房早就沒人了。 */
+    const 讀邀請 = async () => {
+      const inv = await this.state.storage.get("invite");
+      // 過期的當作沒有。房間不會一直開著，留著只會換來一句「找不到這個房號」。
+      if (!inv || Date.now() - inv.at > INVITE_WINDOW) return null;
+      return inv;
+    };
+
+    if (path === "/internal/invite-set") {
+      await this.state.storage.put("invite", body.invite);
+      return json({ ok: true });
+    }
+
+    // 只清掉指定那一封（收回邀請時用）。不指定就清掉現在這一封。
+    if (path === "/internal/invite-clear") {
+      const inv = await this.state.storage.get("invite");
+      if (inv && (!body.seq || inv.seq === body.seq) && (!body.fromId || inv.fromId === body.fromId)) {
+        await this.state.storage.delete("invite");
+      }
+      return json({ ok: true });
+    }
+
+    // 拿走並清掉。同意／拒絕都走這裡，所以同一封不會被回應兩次。
+    if (path === "/internal/invite-take") {
+      const inv = await 讀邀請();
+      await this.state.storage.delete("invite");
+      return json({ ok: true, invite: inv });
+    }
+
+    /* 前端每幾秒打一次的那一支。刻意只回「有沒有事情要處理」的最小集合，
+       不回好友清單那一大包 —— 那是進好友頁時才需要的。 */
+    if (path === "/internal/ping") {
+      // 不自己驗 token：/internal/ 開頭的路徑對外沒有路由打得進來，
+      // 而外層那支端點已經驗過了。其他 internal 端點也是這樣。
+      const unread = (await this.state.storage.get("unread")) || {};
+      let 未讀 = 0;
+      for (const k in unread) 未讀 += Number(unread[k]) || 0;
+      return json({
+        ok: true,
+        invite: await 讀邀請(),
+        requests: ((await this.state.storage.get("incoming")) || []).length,
+        unread: 未讀,
+      });
+    }
+
     // 別人寄邀請給我。只有 Worker 內部叫得到，對外沒有路徑打得進來。
     if (path === "/internal/friend-incoming") {
       const from = body.from;
@@ -1728,6 +1824,9 @@ export class PlayerDO {
       // 未讀也要歸零，不然好友都刪了，紅點還掛著而且永遠點不掉
       const unread = (await this.state.storage.get("unread")) || {};
       if (unread[id] != null) { delete unread[id]; await this.state.storage.put("unread", unread); }
+      // 待回應的邀請如果是這個人寄來的，也要拿掉
+      const inv = await this.state.storage.get("invite");
+      if (inv && inv.fromId === id) await this.state.storage.delete("invite");
 
       /* 聊天紀錄也一起清。刻意放在這裡而不是外層 —— 註銷帳號時外層要對
          每個好友各打一次，再加上清聊天室就會超過 Cloudflare 一個請求 50 個

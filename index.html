@@ -659,6 +659,33 @@
   .avatar-opt:hover{ transform:translateY(-2px); }
   .avatar-opt.sel{ border-color:var(--accent2); background:rgba(98,184,255,.12); }
 
+  /* 一起玩的邀請彈窗。沿用接回碼彈窗那一套外觀，兩個彈窗長一樣比較好認。 */
+  .invite-pop{
+    position:fixed; inset:0; z-index:70;
+    display:flex; align-items:center; justify-content:center;
+    padding:24px;
+    background:rgba(8,3,18,.88);
+  }
+  .invite-pop[hidden]{ display:none; }
+  .invite-sheet{
+    width:100%; max-width:330px; text-align:center;
+    background:rgba(30,12,55,.96);
+    border:1px solid var(--accent2);
+    border-radius:18px; padding:22px 20px 18px;
+    box-shadow:0 0 28px rgba(98,184,255,.28);
+  }
+  .invite-sheet .avatar{ width:64px; height:64px; font-size:32px; }
+  .invite-sheet .who{ font-size:18px; font-weight:800; margin-top:12px; }
+  .invite-sheet .what{ color:var(--muted); font-size:13.5px; margin-top:6px; line-height:1.6; }
+  .invite-sheet .acts{ display:flex; gap:10px; margin-top:18px; }
+  .invite-sheet .acts button{
+    flex:1; padding:11px 0; border-radius:999px; cursor:pointer;
+    font-family:inherit; font-size:15px; font-weight:700;
+  }
+  .invite-yes{ border:none; color:#0d0620; background:linear-gradient(135deg, var(--accent), var(--accent2)); }
+  .invite-no{ border:1px solid var(--muted); background:transparent; color:var(--muted); }
+  .invite-sheet .acts button:disabled{ opacity:.5; cursor:default; }
+
   /* ---------- 聊天 ----------
      訊息區自己捲，輸入框永遠在最底下。整頁一起捲的話，
      打字時輸入框會被推到看不見的地方。 */
@@ -1305,6 +1332,19 @@
       </div>
       <div class="actions-center" style="margin-top:14px;">
         <button class="btn-main" id="rc-close-btn">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 一起玩的邀請。不管人在哪一頁都會跳出來（遊戲進行中除外） -->
+  <div class="invite-pop" id="invite-pop" hidden>
+    <div class="invite-sheet">
+      <span class="avatar" id="invite-avatar"></span>
+      <div class="who" id="invite-who">-</div>
+      <div class="what" id="invite-what">想找你一起玩連線對戰</div>
+      <div class="acts">
+        <button class="invite-yes" id="invite-yes">同意</button>
+        <button class="invite-no" id="invite-no">拒絕</button>
       </div>
     </div>
   </div>
@@ -4176,6 +4216,7 @@ document.getElementById('setup-create-btn').addEventListener('click', async ()=>
   saveLocalProfile();
   renderIdentity();
   btn.disabled = false; btn.textContent = '建立檔案，開始玩';
+  if(typeof 開始問 === 'function') 開始問();
   showScreen('screen-era');
 });
 
@@ -4666,13 +4707,16 @@ const 邀請有效期 = 15 * 60 * 1000;
 
 function 邀請卡片(m, 我送的){
   const 過期 = Date.now() - m.at > 邀請有效期;
+  const 回應 = m.answer;    // 'accept' / 'decline' / 沒有
   const box = document.createElement('div');
   box.className = 'chat-invite';
 
   const 文 = document.createElement('div');
   文.className = 'txt';
   const 標 = document.createElement('b');
-  標.textContent = 我送的 ? '你邀他一起玩' : '邀你一起玩連線對戰';
+  標.textContent = 回應 === 'accept' ? (我送的 ? '他同意了，一起玩吧' : '你同意了這個邀請')
+    : 回應 === 'decline' ? (我送的 ? '他拒絕了這次邀請' : '你拒絕了這個邀請')
+    : (我送的 ? '你邀他一起玩' : '邀你一起玩連線對戰');
   const 細 = document.createElement('span');
   // 時間統一放在最右邊（往左滑才看得到），這裡只留房號。
   // 過期時按鍵本身就寫著「已過期」，副標不用再講一次 ——
@@ -4681,8 +4725,9 @@ function 邀請卡片(m, 我送的){
   文.appendChild(標); 文.appendChild(細);
   box.appendChild(文);
 
-  // 自己送的那張不給自己按 —— 房間就是自己開的，人已經在裡面了
-  if(!我送的){
+  // 自己送的那張不給自己按 —— 房間就是自己開的，人已經在裡面了。
+  // 已經拒絕過的也不要再給按，不然「拒絕」這個動作看起來沒有意義。
+  if(!我送的 && 回應 !== 'decline'){
     const btn = document.createElement('button');
     btn.textContent = 過期 ? '已過期' : '加入';
     btn.disabled = 過期;
@@ -4910,6 +4955,85 @@ document.getElementById('fp-chat-btn').addEventListener('click', ()=>{
   if(好友.看誰的檔案) 開啟聊天(好友.看誰的檔案);
 });
 
+/* ---------- 一起玩的邀請：主動跳出來 ----------
+   邀請除了留在聊天室，也會放一份在對方的檔案上。這裡每幾秒問一次
+   「有沒有東西要我處理」，有的話就把彈窗叫出來 —— 人在哪一頁都看得到。
+
+   遊戲進行中不跳：那一題正在計時，被彈窗蓋住等於直接浪費掉。
+   已經在房間裡也不跳：人都在對戰了，再接一個邀請只會把自己踢出現在這局。 */
+const 邀請輪詢間隔 = 6000;
+let 邀請輪詢 = null;
+let 目前的邀請 = null;
+
+// 這些畫面上不打擾：正在玩、正在等開局、正在看結算
+const 不跳邀請的畫面 = ['screen-game','screen-live','screen-mp-lobby','screen-result','screen-mp-result'];
+
+function 現在可以跳邀請(){
+  if(!有身分() || 目前的邀請) return false;
+  const 現在 = document.querySelector('.screen.active');
+  return !!現在 && !不跳邀請的畫面.includes(現在.id);
+}
+
+function 關掉邀請彈窗(){
+  目前的邀請 = null;
+  document.getElementById('invite-pop').hidden = true;
+  document.getElementById('invite-yes').disabled = false;
+  document.getElementById('invite-no').disabled = false;
+  document.getElementById('invite-yes').textContent = '同意';
+}
+
+function 跳出邀請(inv){
+  目前的邀請 = inv;
+  paintAvatar(document.getElementById('invite-avatar'), inv.avatar || { emoji:'🎤', color:'#ff5fa2' });
+  document.getElementById('invite-who').textContent = inv.nick;
+  document.getElementById('invite-what').textContent = '想找你一起玩連線對戰 · 房號 ' + inv.room;
+  document.getElementById('invite-pop').hidden = false;
+}
+
+async function 問一下有沒有事(){
+  if(!有身分()) return;
+  try{
+    const d = await friendsApi('/api/friends/ping');
+    if(!d || !d.ok) return;
+    // 紅點也順便更新 —— 本來只有進主畫面時才會算一次
+    const 總數 = (d.requests || 0) + (d.unread || 0);
+    const btn = document.getElementById('go-friends-btn');
+    if(btn){
+      if(總數 > 0) btn.dataset.count = 總數 > 99 ? '99+' : String(總數);
+      else btn.removeAttribute('data-count');
+    }
+    if(d.invite && 現在可以跳邀請()) 跳出邀請(d.invite);
+  }catch(e){ /* 連不上就等下一輪，不要在畫面上鬧 */ }
+}
+
+function 開始問(){
+  if(邀請輪詢) return;
+  邀請輪詢 = setInterval(問一下有沒有事, 邀請輪詢間隔);
+}
+
+document.getElementById('invite-yes').addEventListener('click', async ()=>{
+  const inv = 目前的邀請;
+  if(!inv) return;
+  const yes = document.getElementById('invite-yes');
+  const no = document.getElementById('invite-no');
+  yes.disabled = true; no.disabled = true; yes.textContent = '加入中…';
+  let 房號 = inv.room;
+  try{
+    const d = await friendsApi('/api/friends/invite-respond', { accept: true });
+    if(d && d.room) 房號 = d.room;
+  }catch(e){}
+  關掉邀請彈窗();
+  await 加入房號(房號, 訊息 => alert(訊息));
+});
+
+document.getElementById('invite-no').addEventListener('click', async ()=>{
+  if(!目前的邀請) return;
+  document.getElementById('invite-yes').disabled = true;
+  document.getElementById('invite-no').disabled = true;
+  try{ await friendsApi('/api/friends/invite-respond', { accept: false }); }catch(e){}
+  關掉邀請彈窗();
+});
+
 document.getElementById('go-friends-btn').addEventListener('click', async ()=>{
   document.getElementById('fr-error').textContent = '';
   if(!有身分()){
@@ -5119,6 +5243,8 @@ async function recordGameResult(correct, total){
   }else{
     renderIdentity();
     showScreen('screen-era');
+    // 開始定期問「有沒有人邀我一起玩」。有身分才有意義，所以擺在這個分支裡。
+    if(typeof 開始問 === 'function') 開始問();
     refreshProfileFromServer();
     syncPendingProfile();
     flushPendingResults();
@@ -5831,7 +5957,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-11-14-1359';
+const APP_VERSION = '2026-12-05-1202';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
