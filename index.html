@@ -2330,6 +2330,10 @@ function showScreen(id){
   document.getElementById(id).classList.add('active');
   // 寫在 body 上，讓 CSS 能針對特定畫面調整版面（例如個人資料要滿版）
   document.body.dataset.screen = id;
+  /* 換畫面了。用事件通知而不是在這裡直接處理，是因為要用到的東西
+     （例如邀請彈窗那串「不跳的畫面」清單）宣告在後面，直接引用會踩到
+     「還沒初始化就被用」。 */
+  document.dispatchEvent(new CustomEvent('screen-changed', { detail: { id } }));
   // 暱稱可能剛改過，每次進連線對戰都重算一次要顯示的名字
   if(id === 'screen-mp-menu' && typeof renderMpWho === 'function') renderMpWho();
   /* 回到主畫面時順手看一下有沒有新的好友邀請。只在主畫面查，
@@ -5011,6 +5015,16 @@ function 關掉邀請彈窗(){
   document.getElementById('invite-yes').textContent = '同意';
 }
 
+/* 彈窗跳出來之後畫面可能換到遊戲裡 —— 它會一路蓋在題目上面，
+   而那一題正在計時，被蓋住等於直接把那一分送給對手。
+
+   只收起來，不幫使用者按同意或拒絕：邀請還留在伺服器上，
+   回到安全的畫面下一輪輪詢就會再跳一次。 */
+document.addEventListener('screen-changed', e=>{
+  const id = e.detail && e.detail.id;
+  if(目前的邀請 && 不跳邀請的畫面.includes(id)) 關掉邀請彈窗();
+});
+
 function 跳出邀請(inv){
   目前的邀請 = inv;
   paintAvatar(document.getElementById('invite-avatar'), inv.avatar || { emoji:'🎤', color:'#ff5fa2' });
@@ -6004,7 +6018,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-12-05-1306';
+const APP_VERSION = '2026-12-05-1321';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
