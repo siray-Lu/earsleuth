@@ -2639,8 +2639,18 @@ document.addEventListener('keydown', e=>{ if(e.key === 'Escape' && !rcModal.hidd
   const 已經是App = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
                     || window.navigator.standalone === true;
 
+  /* Chrome 在桌機也會發 beforeinstallprompt，所以不特別擋的話，電腦上也會
+     跳出這一行 —— 而且寫著「安裝到手機」，在電腦上是錯的。
+
+     先問瀏覽器自己；問不到才退回看「主要輸入裝置是不是粗的（手指）」。
+     用主要輸入裝置判斷，觸控筆電不會被誤認成手機：它的主要指標是滑鼠，
+     算 fine，不是 coarse。 */
+  const 是手機 = (navigator.userAgentData && typeof navigator.userAgentData.mobile === 'boolean')
+    ? navigator.userAgentData.mobile
+    : (!!window.matchMedia && window.matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0);
+
   function 更新顯示(){
-    wrap.hidden = !(window.__deferredInstall && !已經是App);
+    wrap.hidden = !(window.__deferredInstall && !已經是App && 是手機);
   }
   更新顯示();
   document.addEventListener('installable', 更新顯示);
@@ -5994,7 +6004,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-12-05-1245';
+const APP_VERSION = '2026-12-05-1306';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
