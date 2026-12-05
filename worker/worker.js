@@ -1163,12 +1163,17 @@ export class RoomDO {
     }
 
     if (room.phase === "playing") {
-      // 搶答制：只要有人答對就立刻公布，不用等全部人都作答完
+      /* 每個人一題只能答一次（submit-answer 那邊用 !room.answers[playerId] 擋著），
+         等所有人都答完、或片段放完，才公布答案。
+
+         原本是「只要有人答對就立刻公布」，結果第一個答對的人會直接把那一題
+         結束掉，其他人連按都還沒按到 —— 兩個人反應差一秒，慢的那個整局
+         可能一題都答不到。得分規則沒變：答對而且最快的那一個，
+         所以「最先答對的人得分」照樣成立，只是大家都真的有機會按。 */
       const keys = Object.keys(room.answers);
-      const anyCorrect = keys.some((k) => room.answers[k].correct);
       const allAnswered = keys.length >= Object.keys(room.players).length;
       const clipMs = (Number(room.clipSeconds[room.index]) || 0) * 1000 + 3000;
-      if (anyCorrect || allAnswered || elapsed >= clipMs) {
+      if (allAnswered || elapsed >= clipMs) {
         let winnerId = null;
         let bestMs = Infinity;
         for (const k of keys) {
@@ -1405,6 +1410,8 @@ export class RoomDO {
       if (!playerId) return this.json({ ok: false, error: "bad secret" }, 403);
       this.touch(playerId);
       this.advancePhase();
+      // 一題只收這個人的第一次作答。已經答過就直接忽略，不覆蓋也不報錯 ——
+      // 連點兩下不該變成「改答案」，也不該跳出錯誤嚇人。
       if (room.phase === "playing" && !room.answers[playerId]) {
         const atMs = this.now() - room.phaseStartedAt;
         const correct = String(body.songId) === String(room.songIds[room.index]);
