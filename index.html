@@ -3212,6 +3212,10 @@ const API_BASE = isLocalServer() ? '' : CLOUD_API_BASE;
 
 let mp = {
   code: null,
+  // 房裡有幾個人。離開時要用它判斷「我邀的人進來了沒」——
+  // 預設 1（自己），不然剛開完房、第一次輪詢還沒跑到就離開的話，
+  // undefined <= 1 是 false，那個提醒不會跳。
+  lastPlayerCount: 1,
   playerId: null,
   // 房間專用密鑰。playerId 全房都看得到，不能用來證明身分，
   // 所有會改動房間的操作都要另外帶這個。
@@ -3569,6 +3573,14 @@ function mpForgetPlayerId(code){
 }
 
 function mpLeaveRoom(){
+  /* 邀請才剛發出去、對方還沒進來就要走的話，先問一聲 ——
+     走掉之後他手上那封邀請會指向一間沒有人的房，而他完全看不出來。
+     房裡已經有別人就不用問，那表示對方已經進來了。 */
+  if(我邀了誰 && 我邀了誰.room === mp.code && mp.lastPlayerCount <= 1){
+    const 名字 = 我邀了誰.nick;
+    if(!confirm('「' + 名字 + '」還沒進來。\n現在離開的話這間房就沒了，他按「同意」會進到一間空房。\n確定要離開嗎？')) return;
+  }
+  我邀了誰 = null;
   mpStopPolling();
   if(mp.code && mp.playerId){
     fetch(API_BASE + '/api/leave-room', {
@@ -3683,6 +3695,8 @@ function mpHandleState(d){
     const readyCount = others.filter(p=>p.ready).length;
 
     // 房主不用按準備（他選難度開始就等於準備好了），所以只有其他人看得到準備按鈕
+    // 離開時要用這個判斷「對方進來了沒」，所以每次輪詢都記一下
+    mp.lastPlayerCount = (d.players || []).length;
     const readyWrap = document.getElementById('mp-ready-wrap');
     const readyBtn = document.getElementById('mp-ready-btn');
     readyWrap.style.display = isHost ? 'none' : '';
@@ -4885,6 +4899,8 @@ async function 邀他一起玩(){
     await friendsApi('/api/chat/send', {
       friendId, kind:'invite', room: mp.code, text:'我開了一間房，一起玩吧',
     });
+    const 他 = 好友.friends.find(f=>f.id === friendId);
+    我邀了誰 = { room: mp.code, nick: 他 ? 他.nick : '對方' };
   }catch(e){
     // createRoom 失敗時自己會跳提示，這裡只處理「房開了但邀請沒送出去」
     err.textContent = mp.code ? '房間開好了，但邀請沒送出去 —— 直接把房號給他也可以' : '';
@@ -4964,6 +4980,9 @@ document.getElementById('fp-chat-btn').addEventListener('click', ()=>{
 const 邀請輪詢間隔 = 6000;
 let 邀請輪詢 = null;
 let 目前的邀請 = null;
+/* 「我為了誰開了這間房」。離開等待室時要用它判斷該不該問一聲 ——
+   對方還沒進來就走掉的話，他手上那封邀請會指向一間空房。 */
+let 我邀了誰 = null;
 
 // 這些畫面上不打擾：正在玩、正在等開局、正在看結算
 const 不跳邀請的畫面 = ['screen-game','screen-live','screen-mp-lobby','screen-result','screen-mp-result'];
@@ -5023,8 +5042,26 @@ document.getElementById('invite-yes').addEventListener('click', async ()=>{
     if(d && d.room) 房號 = d.room;
   }catch(e){}
   關掉邀請彈窗();
-  await 加入房號(房號, 訊息 => alert(訊息));
+  const 進去了 = await 加入房號(房號, 訊息 => alert(訊息));
+  if(進去了) 確認對方還在(房號, inv.nick);
 });
+
+/* 從邀請進房之後，確認房裡還有別人。
+
+   邀請的人如果已經離開（或房間被回收後又重建），進去會只有自己一個 ——
+   畫面上看不出任何異狀，就只是在等一個永遠不會來的人。
+   不擋著等回應：先讓人進到等待室，查到不對再講，這樣網路慢的時候
+   不會卡在一個沒有畫面的中間狀態。 */
+async function 確認對方還在(房號, 對方名字){
+  try{
+    const d = await fetch(API_BASE + '/api/room-state?code=' + encodeURIComponent(房號))
+      .then(r=>r.json());
+    // 還在等待室、而且房裡只剩自己 —— 那就是對方已經不在了
+    if(mp.code !== 房號 || !d.ok || (d.players || []).length > 1) return;
+    alert('「' + 對方名字 + '」已經離開那間房了，這個邀請失效了。');
+    mpLeaveRoom();
+  }catch(e){ /* 查不到就算了，讓他自己看等待室 */ }
+}
 
 document.getElementById('invite-no').addEventListener('click', async ()=>{
   if(!目前的邀請) return;
@@ -5957,7 +5994,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-12-05-1202';
+const APP_VERSION = '2026-12-05-1245';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
