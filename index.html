@@ -611,6 +611,33 @@
     background:var(--accent2); color:var(--ink); font-weight:700; font-size:13px; cursor:pointer;
   }
 
+  /* 角落返回鍵：電腦版每一頁右上角的那顆。
+
+     定位掛在 .app 上而不是視窗上：版面是置中的，內容短的時候 .app 會
+     離視窗上緣很遠 —— 釘在視窗角落的話，那顆鍵會孤零零飄在一片空白裡，
+     看起來不像是這一頁的東西。
+
+     只在電腦出現。手機有系統的返回手勢，再放一顆只是佔位子。
+     用 hover + pointer 判斷而不是螢幕寬度：觸控筆電的主要指標還是滑鼠，
+     該給；平板轉橫的時候很寬，但它有系統返回，不該給。 */
+  .corner-back{
+    position:absolute; top:10px; right:0; z-index:20;
+    display:none;
+    align-items:center; gap:6px;
+    background:rgba(12,5,26,.72);
+    border:1px solid var(--muted);
+    color:var(--text);
+    padding:8px 16px; border-radius:999px;
+    font-size:14px; font-family:inherit; cursor:pointer;
+    transition:border-color .15s ease, transform .15s ease;
+  }
+  @media (hover: hover) and (pointer: fine){
+    .corner-back{ display:inline-flex; }
+  }
+  /* 要藏的時候就是要藏，別被上面那條媒體查詢蓋回來 */
+  .corner-back[hidden]{ display:none; }
+  .corner-back:hover{ border-color:var(--accent); transform:translateY(-1px); }
+
   /* ---------- 個人檔案 ---------- */
   .identity-bar{
     display:flex; justify-content:flex-start; align-items:center;
@@ -1192,6 +1219,8 @@
 <body>
 <div id="alert-bar" style="display:none;"></div>
 <div class="app">
+  <!-- 電腦版每一頁右上角的返回鍵。要不要出現由 更新角落返回鍵() 每次切畫面決定 -->
+  <button class="corner-back" id="corner-back-btn" hidden>← 返回</button>
   <!-- 標題後面的黑膠、耳機與波形。純裝飾，pointer-events 關掉免得擋住點擊 -->
   <div class="hero-deco" aria-hidden="true">
     <svg viewBox="0 0 640 120" preserveAspectRatio="xMidYMid slice">
@@ -2390,7 +2419,58 @@ function showScreen(id){
   if(typeof renderIdentity === 'function') renderIdentity();
 
   記住畫面(id);
+  // 要排在 記住畫面 後面：它會動到歷史深度，而那是「退不退得回去」的依據
+  if(typeof 更新角落返回鍵 === 'function') 更新角落返回鍵(id);
 }
+
+/* ---------- 電腦版的角落返回鍵 ---------- */
+
+/* 不放返回鍵的畫面，三種理由：
+
+   ① 正在玩 —— 按下去等於把那一題丟掉
+   ② 這一頁已經有自己的返回鍵，再放一顆會變成兩顆並排
+   ③ 沒有地方可以退
+
+   帳號選擇是第三種裡比較不直覺的一個：它退得回去，但退回去是錯的。
+   剛登出或切換帳號就停在這裡，退一頁會回到上一個帳號的編輯畫面。 */
+const 不放角落返回的畫面 = [
+  'screen-game', 'screen-live', 'screen-mp-result',   // ① 正在玩
+  'screen-profile', 'screen-chat',                    // ② 自己有了
+  'screen-era', 'screen-accounts',                    // ③ 這裡就是起點
+];
+
+/* 有些畫面不能只是退一頁，離開時還有事要做：房間要通知伺服器
+   （不然伺服器那邊你還在房裡，別人會一直看到一個不動的玩家），
+   編輯頁要把沒存的改動丟掉。直接去按那一頁自己的離開鍵，
+   行為就跟使用者自己按那顆完全一樣，不會養出第二套離開流程。 */
+const 角落返回要按的鍵 = {
+  'screen-mp-lobby': 'mp-lobby-leave-btn',
+  'screen-profile-edit': 'edit-cancel-btn',
+};
+
+// 退不回去的時候落到哪一頁。沒列的就回主畫面。
+const 角落返回的保底 = {
+  'screen-profile-restore': 'screen-profile-setup',
+  'screen-profile-setup': 'screen-accounts',
+  'screen-friend-profile': 'screen-friends',
+  'screen-timed-select': 'screen-start',
+  'screen-result': 'screen-start',
+};
+
+function 更新角落返回鍵(id){
+  const 鍵 = document.getElementById('corner-back-btn');
+  if(!鍵) return;
+  // 歷史是空的就沒東西好退 —— 例如重新整理之後直接停在這一頁
+  鍵.hidden = 不放角落返回的畫面.includes(id) || 歷史深度 <= 0;
+}
+
+document.getElementById('corner-back-btn').addEventListener('click', ()=>{
+  const 現在 = document.querySelector('.screen.active');
+  const id = 現在 ? 現在.id : '';
+  const 出口 = document.getElementById(角落返回要按的鍵[id] || '');
+  if(出口){ 出口.click(); return; }
+  返回(角落返回的保底[id] || 'screen-era');
+});
 
 /* ---------- 手機的上一頁鍵 ----------
    不處理的話，按上一頁會直接離開整個遊戲 —— 玩家只是想退回上一個畫面。
@@ -6061,7 +6141,7 @@ function stopLiveBar(){
 
 // 這個值由 tools/stamp-version.mjs 在每次部署前自動寫入，
 // 手動改會跟 version.json 對不起來，不要自己動。
-const APP_VERSION = '2026-12-06-1317';
+const APP_VERSION = '2026-12-06-1344';
 
 function showAlert(msgHtml, actions){
   const bar = document.getElementById('alert-bar');
